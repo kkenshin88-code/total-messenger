@@ -1,0 +1,24 @@
+﻿# 실행 데이터 (대화 DB, 토큰 금고, 로그, 백업)
+data/*
+logs/*
+backups/*
+!*/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# 비밀값
+.env
+.env.*
+!.env.example
+
+# Claude Code 개인 설정
+CLAUDE.local.md
+.claude/settings.local.json

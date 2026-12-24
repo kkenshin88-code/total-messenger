@@ -19,6 +19,7 @@ dev = [
     "ruff>=0.5",
     "pip-audit>=2.7",
     "packaging>=26.4",
+    "httpx2>=2.18.2",
 ]
 
 [build-system]

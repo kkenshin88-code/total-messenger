@@ -98,6 +98,8 @@ def create_app(
         )
         state["service"] = service
         await service.start()
+        for conn in list(service.connectors.values()):
+            await service.purge_rooms(conn.platform, registry.stale_room_ids(conn))
         try:
             yield
         finally:
@@ -233,6 +235,7 @@ def create_app(
         except registry.SetupError as exc:
             return _error(400, exc.code, detail=exc.detail)
         await svc().replace_connector(conn)
+        await svc().purge_rooms(conn.platform, registry.stale_room_ids(conn))
         return JSONResponse(await _settings_view())
 
     async def settings_telegram_clear(request: Request) -> Response:

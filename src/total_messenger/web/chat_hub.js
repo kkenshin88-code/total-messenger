@@ -281,6 +281,18 @@
     loadPane(pane, k);
   }
 
+  function clearPane(pane) {
+    pane.key = null;
+    pane.messages.clear();
+    pane.oldestId = null;
+    hidePii(pane);
+    $(".pane-title", pane.el).textContent = "방을 선택하세요";
+    $(".pane-platform", pane.el).className = "pane-platform";
+    for (const sel of [".input", ".send", ".fav"]) $(sel, pane.el).disabled = true;
+    $(".messages", pane.el).replaceChildren();
+    $(".load-older", pane.el).classList.add("hidden");
+  }
+
   async function loadPane(pane, k) {
     const room = state.rooms.get(k);
     if (!room) return;
@@ -627,6 +639,14 @@
         if (r.unread_count) markRead(r);
       }
       renderRooms();
+    });
+    es.addEventListener("room_removed", (ev) => {
+      const r = JSON.parse(ev.data);
+      const k = key(r.platform, r.room_id);
+      state.rooms.delete(k);
+      for (const pane of state.panes) if (pane.key === k) clearPane(pane);
+      renderRooms();
+      renderDrawer();
     });
     es.addEventListener("connector", (ev) => {
       const c = JSON.parse(ev.data);

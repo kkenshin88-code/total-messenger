@@ -144,6 +144,13 @@ class HubService:
             await self._db(self.store.reset_connector, new.platform, new.mode)
         await self._start_connector(new.platform)
 
+    async def purge_rooms(self, platform: str, room_ids: list[str]) -> list[str]:
+        """방을 지우고 화면에 알린다. 지운 room_id 목록."""
+        removed = await self._db(self.store.delete_rooms, platform, room_ids)
+        for room_id in removed:
+            await self.bus.publish("room_removed", {"platform": platform, "room_id": room_id})
+        return removed
+
     def _context(self, platform: str) -> ConnectorContext:
         async def load_cursor() -> str:
             return await self._db(self.store.get_cursor, platform)

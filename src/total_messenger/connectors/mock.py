@@ -49,6 +49,10 @@ _AMBIENT = [
 ]
 
 
+def mock_room_ids(platform: str) -> list[str]:
+    return [room.room_id for room, _ in _ROOMS.get(platform, [])]
+
+
 def _now_ms() -> int:
     return time.time_ns() // 1_000_000
 

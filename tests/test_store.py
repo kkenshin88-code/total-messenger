@@ -89,3 +89,15 @@ def test_list_messages_pages_oldest_first(store):
     older = store.list_messages("kakao", "r1", before_id=page[0]["id"], limit=3)
     assert [m["body"] for m in older] == ["m0", "m1"]
     assert store.get_room("kakao", "r1")["last_seen_ext"] == "4"
+
+
+def test_delete_rooms_cascades_messages_and_media(store):
+    mid = store.insert_message(_msg())
+    store.add_media(mid, 0, "ab" * 32, "image/png", 3, "ab/abab")
+    store.upsert_room("kakao", "keep", "남길 방")
+    assert store.delete_rooms("kakao", ["r1", "missing"]) == ["r1"]
+    assert store.get_room("kakao", "r1") is None
+    assert store.get_message(mid) is None
+    assert store.get_media(mid, 0) is None
+    assert store.get_room("kakao", "keep") is not None
+    assert store.delete_rooms("kakao", []) == []

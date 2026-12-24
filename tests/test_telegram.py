@@ -275,3 +275,36 @@ def test_clear_returns_to_mock(tg):
         _configure(c, token)
         view = c.post("/api/settings/telegram/clear", json={}).json()["telegram"]
         assert (view["mode"], view["configured"]) == ("mock", False)
+
+
+def _room_ids(c):
+    return {(r["platform"], r["room_id"]) for r in c.get("/api/chat/bootstrap").json()["rooms"]}
+
+
+def test_live_connector_removes_mock_rooms(tg):
+    token, fake, settings = tg
+    fake.connection()
+    fake.message("진짜 메시지")
+    with TestClient(create_app(settings), base_url=BASE) as c:
+        unlock(c)
+        before = _room_ids(c)
+        assert ("telegram", "t-1001") in before and ("telegram", "t-1002") in before
+        _configure(c, token)
+        _wait_for(lambda: ("telegram", str(PEER_ID)) in _room_ids(c))
+        after = _room_ids(c)
+        assert not {r for r in after if r[0] == "telegram" and r[1].startswith("t-")}
+        assert {r for r in after if r[0] == "kakao"} == {r for r in before if r[0] == "kakao"}
+        # 가짜 방의 메시지도 함께 지워진다(CASCADE)
+        assert _messages(c, "telegram", "t-1001") == []
+
+    # 재시작 때도 정리(예: 예전 버전에서 남은 가짜 방)
+    import sqlite3
+
+    db = sqlite3.connect(settings.db_path)
+    db.execute("INSERT INTO rooms (platform, room_id, name) VALUES ('telegram', 't-1001', 'Alice')")
+    db.commit()
+    db.close()
+    with TestClient(create_app(settings), base_url=BASE) as c:
+        unlock(c)
+        assert ("telegram", "t-1001") not in _room_ids(c)
+        assert ("telegram", str(PEER_ID)) in _room_ids(c)  # 실제 방은 그대로

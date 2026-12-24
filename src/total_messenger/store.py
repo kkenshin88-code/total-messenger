@@ -333,6 +333,21 @@ class Store:
         )
         return [dict(r) for r in rows]
 
+    def delete_rooms(self, platform: str, room_ids: list[str]) -> list[str]:
+        """방과 그 메시지(미디어 행 포함, CASCADE)를 지운다. 실제로 지운 room_id 목록."""
+        if not room_ids:
+            return []
+
+        def fn(c: sqlite3.Connection) -> list[str]:
+            marks = ",".join("?" * len(room_ids))
+            rows = c.execute(
+                f"DELETE FROM rooms WHERE platform = ? AND room_id IN ({marks}) RETURNING room_id",
+                [platform, *room_ids],
+            ).fetchall()
+            return [r[0] for r in rows]
+
+        return self.write(fn)
+
     def mark_read(self, platform: str, room_id: str) -> None:
         self.write(
             lambda c: c.execute(

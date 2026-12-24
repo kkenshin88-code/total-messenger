@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .base import Connector
-from .mock import MockConnector
+from .mock import MockConnector, mock_room_ids
 from .telegram_business import (
     TelegramBusinessConnector,
     TelegramError,
@@ -21,6 +21,11 @@ class SetupError(Exception):
         super().__init__(code)
         self.code = code
         self.detail = detail
+
+
+def stale_room_ids(connector: Connector) -> list[str]:
+    """실제 커넥터로 바뀐 플랫폼에서 지워야 할 Mock 가짜 방."""
+    return [] if connector.mode == "mock" else mock_room_ids(connector.platform)
 
 
 def mock_connector(platform: str, mock_opts: dict[str, Any]) -> Connector:

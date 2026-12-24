@@ -8,11 +8,14 @@
 - 카카오톡(Iris)과 텔레그램만 구현한다. 잔디·슬랙 등 다른 메신저, RBAC, 다중 사용자는 넣지 않는다.
 - Mock 모드가 기본값이다. Docker·에뮬레이터·실제 토큰 없이도 전 기능이 동작해야 한다.
 
-## 명령
-- 테스트: `pytest -q`
-- 린트: `ruff check .`
-- 의존성 점검: `pip-audit`
-- 서버 실행: `python -m total_messenger` → http://127.0.0.1:8787/market/chat
+## 명령 (모두 uv로 실행, Python은 `.python-version`의 3.15)
+- 환경 준비: `uv sync`
+- 의존성 추가: `uv add <패키지>`, 개발용은 `uv add --dev <패키지>`
+- 테스트: `uv run pytest -q`
+- 린트·포맷: `uv run ruff check .`, `uv run ruff format .`
+- 의존성 점검: `uv run pip-audit --skip-editable`
+- 서버 실행: `uv run python -m total_messenger` → http://127.0.0.1:8787/market/chat
+- 보안 하한 버전은 `tests/test_environment.py`가 지킨다. 하한을 바꾸면 이 파일과 `pyproject.toml`을 같이 고친다.
 
 ## 코드 규칙
 - Python 3.13 이상, Starlette ≥ 1.11.0, python-multipart ≥ 0.0.35.

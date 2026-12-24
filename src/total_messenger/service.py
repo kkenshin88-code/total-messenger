@@ -15,7 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
-from .connectors.base import Attachment, Connector, InboundMessage, OutboundMessage
+from .connectors.base import (
+    Attachment,
+    Connector,
+    ConnectorContext,
+    InboundMessage,
+    OutboundMessage,
+)
 from .events import EventBus
 from .logsafe import mask_secrets
 from .pii import find_pii
@@ -101,25 +107,88 @@ class HubService:
     # ── 수명 주기 ───────────────────────────────────────────
     async def start(self) -> None:
         self.media_dir.mkdir(parents=True, exist_ok=True)
-        for platform, conn in self.connectors.items():
-            await self._db(self.store.ensure_connector, platform, conn.mode)
-            for room in await conn.list_rooms():
-                await self._db(
-                    self.store.upsert_room,
-                    platform,
-                    room.room_id,
-                    room.name,
-                    "derived",
-                    room.kind,
-                    room.member_count,
-                )
-            await conn.start(self.ingest)
-            await self.catch_up(platform)
-            await self._db(self.store.set_connector_status, platform, "ok")
+        for platform in list(self.connectors):
+            await self._start_connector(platform)
+
+    async def _start_connector(self, platform: str) -> None:
+        conn = self.connectors[platform]
+        await self._db(self.store.ensure_connector, platform, conn.mode)
+        for room in await conn.list_rooms():
+            await self._db(
+                self.store.upsert_room,
+                platform,
+                room.room_id,
+                room.name,
+                "derived",
+                room.kind,
+                room.member_count,
+            )
+        await self._set_status(platform, "connecting")
+        await conn.start(self.ingest, self._context(platform))
+        await self.catch_up(platform)
+        if conn.mode == "mock":
+            await self._set_status(platform, "ok")
 
     async def stop(self) -> None:
         for conn in self.connectors.values():
             await conn.stop()
+
+    async def replace_connector(self, new: Connector, reset_state: bool = True) -> None:
+        """커넥터를 바꿔 끼운다(예: 텔레그램 Mock → 실제 봇). 이전 커넥터는 멈춘다."""
+        old = self.connectors.get(new.platform)
+        if old is not None:
+            await old.stop()
+        self.connectors[new.platform] = new
+        if reset_state:
+            await self._db(self.store.ensure_connector, new.platform, new.mode)
+            await self._db(self.store.reset_connector, new.platform, new.mode)
+        await self._start_connector(new.platform)
+
+    def _context(self, platform: str) -> ConnectorContext:
+        async def load_cursor() -> str:
+            return await self._db(self.store.get_cursor, platform)
+
+        async def save_cursor(cursor: str) -> None:
+            await self._db(self.store.set_cursor, platform, cursor)
+
+        async def load_state() -> dict[str, Any]:
+            return await self._db(self.store.get_connector_state, platform)
+
+        async def save_state(state: dict[str, Any]) -> None:
+            await self._db(self.store.set_connector_state, platform, state)
+
+        async def report_status(status: str) -> None:
+            await self._set_status(platform, status)
+
+        async def log_packet(
+            direction: str, method: str, endpoint: str, code: int, latency: int, summary: str
+        ) -> None:
+            await self._db(
+                self.store.add_packet_log,
+                direction,
+                method,
+                mask_secrets(endpoint),
+                code,
+                latency,
+                mask_secrets(summary),
+            )
+
+        return ConnectorContext(
+            load_cursor=load_cursor,
+            save_cursor=save_cursor,
+            load_state=load_state,
+            save_state=save_state,
+            report_status=report_status,
+            log_packet=log_packet,
+        )
+
+    async def _set_status(self, platform: str, status: str) -> None:
+        await self._db(self.store.set_connector_status, platform, status)
+        conn = self.connectors.get(platform)
+        await self.bus.publish(
+            "connector",
+            {"platform": platform, "mode": conn.mode if conn else "", "last_status": status},
+        )
 
     async def catch_up(self, platform: str) -> int:
         conn = self.connectors[platform]
@@ -148,7 +217,19 @@ class HubService:
             if matched is not None:
                 await self._publish_message(matched)
                 return True
-        data = msg.model_dump()
+        if msg.edited:
+            edited = await self._db(
+                self.store.update_message_body,
+                msg.platform,
+                msg.room_id,
+                msg.external_id,
+                msg.body,
+            )
+            if edited is not None:
+                await self._publish_message(edited)
+                return True
+            # 원본을 모르면 새 메시지로 저장한다.
+        data = msg.model_dump(exclude={"edited"})
         data["attachments"] = [a.model_dump() for a in msg.attachments]
         new_id = await self._db(self.store.insert_message, data)
         if new_id is None:
@@ -221,6 +302,7 @@ class HubService:
         msg = await self._message(msg_id)
         started = now_ms()
         try:
+            files = [await self._load_media(msg_id, a["idx"]) for a in msg["attachments"]]
             result = await conn.send(
                 OutboundMessage(
                     platform=msg["platform"],
@@ -228,6 +310,7 @@ class HubService:
                     client_ref=msg["client_ref"],
                     body=msg["body"],
                     attachments=[Attachment(**a) for a in msg["attachments"]],
+                    files=files,
                 )
             )
             ok, ext, err = result.ok, result.external_id, result.error
@@ -272,6 +355,13 @@ class HubService:
             "sha256": sha,
             "path": rel,
         }
+
+    async def _load_media(self, msg_id: int, idx: int) -> bytes:
+        row = await self._db(self.store.get_media, msg_id, idx)
+        path = self.media_path(row["path"]) if row else None
+        if path is None:
+            raise NotFound("attachment missing")
+        return await asyncio.to_thread(path.read_bytes)
 
     def media_path(self, rel: str) -> Path | None:
         path = (self.media_dir / rel).resolve()

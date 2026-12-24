@@ -22,6 +22,22 @@ class MaskSecretsFilter(logging.Filter):
         return True
 
 
+# 요청 URL(텔레그램은 경로에 봇 토큰이 있다)을 로그로 남기는 라이브러리 로거
+_URL_LOGGERS = ("httpx", "httpcore", "httpx2", "httpcore2")
+
+
+def protect_library_loggers() -> None:
+    """라이브러리 로거 자체에 마스킹 필터를 달고 INFO 요청 로그를 끈다.
+
+    로거에 단 필터는 어느 핸들러로 가든(pytest caplog 포함) 먼저 적용된다.
+    """
+    for name in _URL_LOGGERS:
+        lg = logging.getLogger(name)
+        lg.setLevel(logging.WARNING)
+        if not any(isinstance(f, MaskSecretsFilter) for f in lg.filters):
+            lg.addFilter(MaskSecretsFilter())
+
+
 def setup_logging(level: int = logging.INFO) -> None:
     handler = logging.StreamHandler()
     handler.addFilter(MaskSecretsFilter())
@@ -29,3 +45,4 @@ def setup_logging(level: int = logging.INFO) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    protect_library_loggers()

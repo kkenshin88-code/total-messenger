@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -28,11 +29,13 @@ from starlette.responses import (
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from .auth import PinError, PinManager
 from .config import Settings
+from .connectors import registry
 from .connectors.base import Connector
 from .connectors.kakao_iris import parse_webhook as parse_iris_webhook
-from .connectors.mock import MockConnector
 from .events import EventBus, sse_stream
+from .kms import Vault
 from .logsafe import mask_secrets
 from .security import (
     MAX_FILE_BYTES,
@@ -50,16 +53,15 @@ WEB_DIR = Path(__file__).parent / "web"
 Handler = Callable[[Request], Awaitable[Response]]
 
 
-def default_connectors(settings: Settings) -> list[Connector]:
-    return [
-        MockConnector(
-            platform,
-            reply_delay=settings.mock_reply_delay,
-            echo_delay=settings.mock_echo_delay,
-            ambient_interval=settings.mock_ambient_interval,
-        )
-        for platform in ("kakao", "telegram")
-    ]
+IRIS_SECRET_KEY = "iris_webhook_secret"
+
+
+def mock_options(settings: Settings) -> dict[str, Any]:
+    return {
+        "reply_delay": settings.mock_reply_delay,
+        "echo_delay": settings.mock_echo_delay,
+        "ambient_interval": settings.mock_ambient_interval,
+    }
 
 
 def _error(status: int, code: str, **extra: Any) -> JSONResponse:
@@ -79,10 +81,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
+        vault = Vault(settings.vault_path, settings.key_protector)
+        state["vault"] = vault
+        state["pin"] = PinManager(vault)
+        state["iris_secret"] = settings.iris_secret or vault.get_or_create(IRIS_SECRET_KEY)
         store = Store(settings.db_path)
         service = HubService(
             store,
-            connectors if connectors is not None else default_connectors(settings),
+            connectors
+            if connectors is not None
+            else registry.build_connectors(
+                vault, mock_options(settings), settings.telegram_transport
+            ),
             settings.media_dir,
             EventBus(),
         )
@@ -93,13 +103,16 @@ def create_app(
         finally:
             await service.stop()
             store.close()
+            vault.close()
 
     # ── 인증 래퍼 ───────────────────────────────────────────
-    def session_required(handler: Handler) -> Handler:
+    def session_required(handler: Handler, authed: bool = True) -> Handler:
         async def wrapped(request: Request) -> Response:
             sid = request.cookies.get(SessionManager.COOKIE)
             if not sessions.is_valid(sid):
                 return _error(401, "session_expired")
+            if authed and not sessions.is_authed(sid):
+                return _error(401, "locked", pin_set=state["pin"].is_set())
             if request.method != "GET" and not sessions.check_csrf(
                 sid,  # type: ignore[arg-type]
                 request.headers.get("x-csrf-token"),
@@ -139,6 +152,93 @@ def create_app(
                 path="/",
             )
         return resp
+
+    # ── 잠금(PIN) ───────────────────────────────────────────
+    async def auth_state(request: Request) -> Response:
+        sid = request.cookies[SessionManager.COOKIE]
+        return JSONResponse(
+            {
+                "csrf": sessions.csrf_token(sid),
+                "pin_set": state["pin"].is_set(),
+                "authed": sessions.is_authed(sid),
+            }
+        )
+
+    async def auth_setup(request: Request) -> Response:
+        data = await read_json(request)
+        try:
+            state["pin"].setup(data.get("pin", ""))
+        except PinError as exc:
+            return _error(409 if exc.code == "pin_already_set" else 400, exc.code)
+        sessions.authenticate(request.cookies[SessionManager.COOKIE])
+        return JSONResponse({"ok": True})
+
+    async def auth_unlock(request: Request) -> Response:
+        data = await read_json(request)
+        try:
+            await asyncio.to_thread(state["pin"].verify, data.get("pin", ""))
+        except PinError as exc:
+            if exc.code == "locked_out":
+                return _error(429, exc.code, retry_after=exc.retry_after)
+            return _error(401 if exc.code == "pin_wrong" else 400, exc.code)
+        sessions.authenticate(request.cookies[SessionManager.COOKIE])
+        return JSONResponse({"ok": True})
+
+    async def auth_lock(request: Request) -> Response:
+        sessions.lock(request.cookies[SessionManager.COOKIE])
+        return JSONResponse({"ok": True})
+
+    # ── 설정 ────────────────────────────────────────────────
+    async def _settings_view() -> dict[str, Any]:
+        s = svc()
+        conn = s.connectors["telegram"]
+        tg_state = await s._db(s.store.get_connector_state, "telegram")
+        status = next(
+            (
+                c["last_status"]
+                for c in await s._db(s.store.list_connectors)
+                if c["platform"] == "telegram"
+            ),
+            "",
+        )
+        bot = getattr(conn, "bot", {}) or {}
+        connection = tg_state.get("connection") or {}
+        return {
+            "telegram": {
+                "mode": conn.mode,
+                "configured": state["vault"].has(registry.TELEGRAM_TOKEN_KEY),
+                "status": status,
+                "bot_username": bot.get("username", ""),
+                "connection": {
+                    "connected": bool(connection.get("id")),
+                    "enabled": bool(connection.get("is_enabled")),
+                    "can_reply": bool(connection.get("can_reply")),
+                    "user_name": connection.get("user_name", ""),
+                },
+            }
+        }
+
+    async def settings_get(request: Request) -> Response:
+        return JSONResponse(await _settings_view())
+
+    async def settings_telegram(request: Request) -> Response:
+        data = await read_json(request)
+        token = data.get("token")
+        if not isinstance(token, str):
+            return _error(400, "invalid_input")
+        try:
+            conn, _bot = await registry.configure_telegram(
+                state["vault"], token, settings.telegram_transport
+            )
+        except registry.SetupError as exc:
+            return _error(400, exc.code, detail=exc.detail)
+        await svc().replace_connector(conn)
+        return JSONResponse(await _settings_view())
+
+    async def settings_telegram_clear(request: Request) -> Response:
+        conn = registry.clear_telegram(state["vault"], mock_options(settings))
+        await svc().replace_connector(conn)
+        return JSONResponse(await _settings_view())
 
     # ── 조회 API ────────────────────────────────────────────
     @session_required
@@ -287,7 +387,7 @@ def create_app(
         body = await request.body()
         s = svc()
         ok = verify_webhook(
-            settings.iris_secret,
+            state["iris_secret"],
             request.headers.get("x-iris-timestamp"),
             request.headers.get("x-iris-signature"),
             body,
@@ -328,6 +428,17 @@ def create_app(
         Route("/", index),
         Route("/market/chat", chat_page),
         Mount("/static", StaticFiles(directory=WEB_DIR), name="static"),
+        Route("/api/auth/state", session_required(auth_state, authed=False)),
+        Route("/api/auth/setup", session_required(auth_setup, authed=False), methods=["POST"]),
+        Route("/api/auth/unlock", session_required(auth_unlock, authed=False), methods=["POST"]),
+        Route("/api/auth/lock", session_required(auth_lock, authed=False), methods=["POST"]),
+        Route("/api/settings", session_required(settings_get)),
+        Route("/api/settings/telegram", session_required(settings_telegram), methods=["POST"]),
+        Route(
+            "/api/settings/telegram/clear",
+            session_required(settings_telegram_clear),
+            methods=["POST"],
+        ),
         Route("/api/chat/bootstrap", bootstrap),
         Route("/api/chat/stream", stream),
         Route("/api/chat/rooms/{platform}/{room_id}/messages", room_messages),

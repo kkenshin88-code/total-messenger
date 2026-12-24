@@ -139,7 +139,7 @@ button[aria-pressed="true"], .rail-btn.active, .tab.active {
 
 .drawer { display: flex; flex-direction: column; border-right: 0; }
 .tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); }
-.tab { flex: 1; font-size: 12px; padding: 4px; }
+.tab { flex: 1; font-size: 12px; padding: 4px 2px; white-space: nowrap; }
 .tab-panel { padding: 10px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px; }
 .hint { color: var(--muted); margin: 0; }
 #memo-text { width: 100%; resize: vertical; font: inherit; padding: 6px; border: 1px solid var(--line);
@@ -150,3 +150,24 @@ button[aria-pressed="true"], .rail-btn.active, .tab.active {
 .packet-list .code { font-weight: 600; margin-right: 6px; }
 .packet-list .code.err { color: var(--bad); }
 .packet-list .sum { display: block; color: var(--muted); word-break: break-all; }
+
+/* 잠금 화면 */
+.lock-overlay { position: fixed; inset: 0; background: var(--bg); display: flex;
+  align-items: center; justify-content: center; z-index: 10; }
+.lock-box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 28px; width: 320px; display: flex; flex-direction: column; gap: 10px; }
+.lock-box h2 { margin: 0; font-size: 18px; }
+.lock-box input, #tg-token { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--text); letter-spacing: .1em; }
+#tg-token { letter-spacing: normal; width: 100%; }
+.lock-error { color: var(--bad); min-height: 1.2em; margin: 0; font-size: 12px; }
+#lock-submit, #tg-save { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* 설정 */
+.settings-title { margin: 0; font-size: 14px; }
+.settings-status { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 12px; }
+.settings-status dt { color: var(--muted); }
+.settings-status dd { margin: 0; word-break: break-all; }
+#tg-form { display: flex; flex-direction: column; gap: 6px; }
+#tg-form .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.steps { padding-left: 18px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }

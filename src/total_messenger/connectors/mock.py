@@ -12,7 +12,15 @@ import itertools
 import random
 import time
 
-from .base import Health, InboundMessage, InboundSink, OutboundMessage, RoomInfo, SendResult
+from .base import (
+    ConnectorContext,
+    Health,
+    InboundMessage,
+    InboundSink,
+    OutboundMessage,
+    RoomInfo,
+    SendResult,
+)
 
 _ROOMS: dict[str, list[tuple[RoomInfo, str]]] = {
     "kakao": [
@@ -72,7 +80,7 @@ class MockConnector:
         self._last_inbound_ms = 0
 
     # ── 수명 주기 ───────────────────────────────────────────
-    async def start(self, sink: InboundSink) -> None:
+    async def start(self, sink: InboundSink, ctx: ConnectorContext | None = None) -> None:
         self._sink = sink
         base = _now_ms() - 3_600_000
         for r_i, (room, peer) in enumerate(self._rooms):

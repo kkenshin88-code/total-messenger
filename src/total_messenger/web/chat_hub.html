@@ -14,6 +14,7 @@
     <div class="topbar-actions">
       <span class="live" id="live-state">연결 중…</span>
       <button type="button" id="split-toggle" aria-pressed="false">2분할</button>
+      <button type="button" id="lock-btn" title="허브 잠금">잠금</button>
     </div>
   </header>
 
@@ -40,6 +41,7 @@
         <button type="button" role="tab" class="tab active" data-tab="files">자료함</button>
         <button type="button" role="tab" class="tab" data-tab="memo">메모</button>
         <button type="button" role="tab" class="tab" data-tab="packets">패킷 로그</button>
+        <button type="button" role="tab" class="tab" data-tab="settings">설정</button>
       </div>
       <div class="tab-panel" data-panel="files"><ul id="file-list" class="file-list"></ul></div>
       <div class="tab-panel hidden" data-panel="memo">
@@ -47,12 +49,49 @@
         <textarea id="memo-text" rows="10" disabled></textarea>
         <button type="button" id="memo-save" disabled>메모 저장</button>
       </div>
+      <div class="tab-panel hidden" data-panel="settings">
+        <h3 class="settings-title">텔레그램 Business</h3>
+        <dl class="settings-status">
+          <dt>모드</dt><dd id="tg-mode">-</dd>
+          <dt>상태</dt><dd id="tg-status">-</dd>
+          <dt>봇</dt><dd id="tg-bot">-</dd>
+          <dt>Business 연결</dt><dd id="tg-conn">-</dd>
+        </dl>
+        <form id="tg-form" autocomplete="off">
+          <label for="tg-token" class="hint">봇 토큰 (@BotFather에서 발급)</label>
+          <input type="password" id="tg-token" autocomplete="off" spellcheck="false" placeholder="123456789:AA...">
+          <div class="row">
+            <button type="submit" id="tg-save">저장·연결</button>
+            <button type="button" id="tg-clear">연결 해제(Mock)</button>
+          </div>
+          <p class="lock-error" id="tg-error" role="alert"></p>
+        </form>
+        <ol class="hint steps">
+          <li>@BotFather → /newbot으로 봇을 만들고, Bot Settings → Business Mode를 켭니다.</li>
+          <li>받은 토큰을 위에 붙여 넣고 저장합니다. 토큰은 이 PC의 금고에 암호화되어 저장됩니다.</li>
+          <li>텔레그램 앱 설정 → Telegram Business → Chatbots에서 봇을 추가하고 "메시지 답장" 권한을 켭니다.</li>
+          <li>답장은 상대가 최근 24시간 안에 보낸 메시지가 있는 개인 대화에서만 됩니다.</li>
+        </ol>
+      </div>
       <div class="tab-panel hidden" data-panel="packets">
         <button type="button" id="packets-refresh">새로고침</button>
         <ul id="packet-list" class="packet-list"></ul>
       </div>
     </aside>
   </main>
+
+  <div class="lock-overlay hidden" id="lock-overlay" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <form class="lock-box" id="lock-form" autocomplete="off">
+      <h2 id="lock-title">허브 잠금 해제</h2>
+      <p class="hint" id="lock-hint">PIN을 입력하세요.</p>
+      <input type="password" id="lock-pin" inputmode="numeric" pattern="[0-9]*" maxlength="12"
+             autocomplete="off" aria-label="PIN">
+      <input type="password" id="lock-pin2" class="hidden" inputmode="numeric" pattern="[0-9]*"
+             maxlength="12" autocomplete="off" aria-label="PIN 확인" placeholder="PIN 다시 입력">
+      <p class="lock-error" id="lock-error" role="alert"></p>
+      <button type="submit" id="lock-submit">열기</button>
+    </form>
+  </div>
 
   <template id="pane-template">
     <div class="pane">

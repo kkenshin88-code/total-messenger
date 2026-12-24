@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 
 from total_messenger.app import create_app
 from total_messenger.config import Settings
+from total_messenger.kms import StaticProtector
 from total_messenger.security import sign_webhook
 
 BASE = "http://127.0.0.1:8787"
@@ -19,15 +20,22 @@ def client(tmp_path):
     settings = Settings(
         data_dir=tmp_path,
         iris_secret=SECRET,
+        key_protector=StaticProtector(),
         mock_reply_delay=0.05,
         mock_echo_delay=0.02,
         mock_ambient_interval=None,
     )
     with TestClient(create_app(settings), base_url=BASE) as c:
-        assert c.get("/market/chat").status_code == 200  # 세션 쿠키 발급
-        boot = c.get("/api/chat/bootstrap").json()
-        c.headers.update({**ORIGIN, "x-csrf-token": boot["csrf"]})
+        unlock(c)
         yield c
+
+
+def unlock(c, pin="2468"):
+    assert c.get("/market/chat").status_code == 200  # 세션 쿠키 발급
+    auth = c.get("/api/auth/state").json()
+    c.headers.update({**ORIGIN, "x-csrf-token": auth["csrf"]})
+    path = "/api/auth/unlock" if auth["pin_set"] else "/api/auth/setup"
+    assert c.post(path, json={"pin": pin}).status_code == 200
 
 
 def _wait_for(fn, timeout=3.0):
@@ -270,9 +278,14 @@ def test_healthz(client):
 
 
 def test_restart_keeps_data_without_duplicates(tmp_path):
-    settings = Settings(data_dir=tmp_path, iris_secret=SECRET, mock_ambient_interval=None)
+    settings = Settings(
+        data_dir=tmp_path,
+        iris_secret=SECRET,
+        key_protector=StaticProtector(),
+        mock_ambient_interval=None,
+    )
     for _ in range(2):
         with TestClient(create_app(settings), base_url=BASE) as c:
-            c.get("/market/chat")
+            unlock(c)
             assert len(c.get("/api/chat/bootstrap").json()["rooms"]) == 5
             assert len(_messages(c, "kakao", "k-family")) == 3

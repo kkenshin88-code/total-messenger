@@ -136,31 +136,53 @@ async def _reject(send: Send, status: int, text: str) -> None:
 
 
 class SessionManager:
-    """메모리 세션. 서버를 다시 시작하면 모두 만료된다."""
+    """메모리 세션. 서버를 다시 시작하면 모두 만료된다.
+
+    세션은 페이지를 열 때 익명으로 만들어지고, PIN으로 잠금을 풀면 12시간 동안 인증 상태가 된다.
+    """
 
     COOKIE = "tm_session"
+    MAX_SESSIONS = 200
 
-    def __init__(self, ttl_s: int) -> None:
+    def __init__(self, ttl_s: int, clock=time.monotonic) -> None:
         self.ttl_s = ttl_s
+        self._clock = clock
         self._key = secrets.token_bytes(32)
-        self._sessions: dict[str, float] = {}
+        # sid -> (세션 만료 시각, 인증 만료 시각 또는 0)
+        self._sessions: dict[str, tuple[float, float]] = {}
 
     def create(self) -> str:
         self._purge()
+        if len(self._sessions) >= self.MAX_SESSIONS:
+            oldest = min(self._sessions, key=lambda s: self._sessions[s][0])
+            del self._sessions[oldest]
         sid = secrets.token_urlsafe(32)
-        self._sessions[sid] = time.monotonic() + self.ttl_s
+        self._sessions[sid] = (self._clock() + self.ttl_s, 0.0)
         return sid
 
     def is_valid(self, sid: str | None) -> bool:
-        if not sid:
+        if not sid or sid not in self._sessions:
             return False
-        expiry = self._sessions.get(sid)
-        if expiry is None:
-            return False
-        if expiry < time.monotonic():
+        expiry, _ = self._sessions[sid]
+        if expiry < self._clock():
             del self._sessions[sid]
             return False
         return True
+
+    def is_authed(self, sid: str | None) -> bool:
+        return self.is_valid(sid) and self._sessions[sid][1] > self._clock()  # type: ignore[index]
+
+    def authenticate(self, sid: str) -> None:
+        until = self._clock() + self.ttl_s
+        self._sessions[sid] = (until, until)
+
+    def lock(self, sid: str) -> None:
+        if sid in self._sessions:
+            self._sessions[sid] = (self._sessions[sid][0], 0.0)
+
+    def lock_all(self) -> None:
+        for sid in list(self._sessions):
+            self.lock(sid)
 
     def csrf_token(self, sid: str) -> str:
         return hmac.new(self._key, sid.encode(), hashlib.sha256).hexdigest()
@@ -169,8 +191,8 @@ class SessionManager:
         return bool(token) and hmac.compare_digest(self.csrf_token(sid), token or "")
 
     def _purge(self) -> None:
-        now = time.monotonic()
-        for sid in [s for s, exp in self._sessions.items() if exp < now]:
+        now = self._clock()
+        for sid in [s for s, (exp, _) in self._sessions.items() if exp < now]:
             del self._sessions[sid]
 
 

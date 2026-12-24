@@ -74,3 +74,19 @@ def test_parse_iris_webhook():
 
     payload["json"]["v"] = json.dumps({"isMine": True})
     assert parse_webhook(payload).direction == "out"
+
+
+def test_library_url_logs_are_masked_even_at_info(caplog):
+    import logging
+
+    from total_messenger.logsafe import protect_library_loggers
+
+    protect_library_loggers()
+    lg = logging.getLogger("httpx")
+    lg.setLevel(logging.INFO)  # 누가 다시 켜도
+    token = "123456789:" + "B" * 35
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        lg.info("HTTP Request: POST %s", f"https://api.telegram.org/bot{token}/getMe")
+    assert token not in caplog.text
+    assert "bot***/getMe" in caplog.text
+    lg.setLevel(logging.WARNING)

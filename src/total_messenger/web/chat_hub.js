@@ -22,6 +22,26 @@
     split: false,
     tab: "files",
     limits: { max_files: 10, max_file_bytes: 20 * 1024 * 1024 },
+    started: false,
+    stream: null,
+  };
+  const STATUS_LABEL = {
+    ok: "정상",
+    connecting: "연결 중",
+    disabled: "Business 연결 꺼짐",
+    unauthorized: "토큰 거부됨",
+    error: "오류",
+  };
+  const LOCK_ERRORS = {
+    pin_format: "PIN은 숫자 4~12자리입니다.",
+    pin_wrong: "PIN이 맞지 않습니다.",
+    locked_out: "여러 번 틀려 잠시 잠겼습니다.",
+    pin_already_set: "이미 PIN이 설정되어 있습니다.",
+  };
+  const TG_ERRORS = {
+    token_format: "토큰 형식이 아닙니다.",
+    token_rejected: "텔레그램이 토큰을 거부했습니다.",
+    telegram_unreachable: "텔레그램 서버에 연결하지 못했습니다.",
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -78,13 +98,17 @@
       init.body = opts.form;
     }
     const res = await fetch(path, init);
-    if (res.status === 401) {
-      // 세션 만료: 페이지를 다시 열어 새 세션을 받는다.
-      location.reload();
-      throw new ApiError(401, { error: "session_expired" });
-    }
     const ctype = res.headers.get("content-type") || "";
     const data = ctype.includes("application/json") ? await res.json() : null;
+    if (res.status === 401 && !opts.auth) {
+      if (data && data.error === "locked") {
+        showLock(data.pin_set);
+      } else {
+        // 세션 만료: 페이지를 다시 열어 새 세션을 받는다.
+        location.reload();
+      }
+      throw new ApiError(401, data);
+    }
     if (!res.ok) throw new ApiError(res.status, data);
     return data;
   }
@@ -120,8 +144,12 @@
     for (const c of state.connectors) {
       const h = state.health && state.health.connectors ? state.health.connectors[c.platform] : null;
       let level = "ok";
-      let tip = "정상";
-      if (!h || !h.ok) {
+      let tip = STATUS_LABEL[c.last_status] || "정상";
+      if (c.last_status === "connecting") {
+        level = "warn";
+      } else if (c.last_status && c.last_status !== "ok") {
+        level = "bad";
+      } else if (!h || !h.ok) {
         level = "bad";
         tip = "헬스체크 실패";
       } else if (c.mode === "live" && h.last_inbound_ms && Date.now() - h.last_inbound_ms > STALE_MS) {
@@ -445,6 +473,108 @@
     if (room && document.activeElement !== memo) memo.value = room.note || "";
 
     if (state.tab === "packets") loadPackets();
+    if (state.tab === "settings") loadSettings();
+  }
+
+  // ── 설정 ────────────────────────────────────────────────
+  function renderSettings(view) {
+    const tg = view.telegram;
+    $("#tg-mode").textContent = tg.mode === "live" ? "실제 봇" : "Mock (토큰 없음)";
+    $("#tg-status").textContent = STATUS_LABEL[tg.status] || tg.status || "-";
+    $("#tg-bot").textContent = tg.bot_username ? `@${tg.bot_username}` : "-";
+    const c = tg.connection;
+    let conn = "아직 없음 (텔레그램 앱에서 봇을 Business에 연결하세요)";
+    if (c.connected) {
+      conn = `${c.user_name || "연결됨"} · ${c.enabled ? "켜짐" : "꺼짐"} · 답장 권한 ${c.can_reply ? "있음" : "없음"}`;
+    }
+    $("#tg-conn").textContent = tg.mode === "live" ? conn : "-";
+    $("#tg-clear").disabled = !tg.configured;
+  }
+
+  async function loadSettings() {
+    try {
+      renderSettings(await api("/api/settings"));
+    } catch {
+      /* 잠김 등은 api()가 처리 */
+    }
+  }
+
+  async function saveTelegram(ev) {
+    ev.preventDefault();
+    const input = $("#tg-token");
+    const token = input.value.trim();
+    if (!token) return;
+    $("#tg-error").textContent = "";
+    $("#tg-save").disabled = true;
+    try {
+      renderSettings(await api("/api/settings/telegram", { method: "POST", json: { token } }));
+      input.value = "";
+    } catch (err) {
+      $("#tg-error").textContent = TG_ERRORS[err.message] || `저장하지 못했습니다 (${err.message})`;
+    } finally {
+      $("#tg-save").disabled = false;
+    }
+  }
+
+  async function clearTelegram() {
+    $("#tg-error").textContent = "";
+    try {
+      renderSettings(await api("/api/settings/telegram/clear", { method: "POST", json: {} }));
+    } catch (err) {
+      $("#tg-error").textContent = `해제하지 못했습니다 (${err.message})`;
+    }
+  }
+
+  // ── 잠금 ────────────────────────────────────────────────
+  let lockMode = "unlock";
+  function showLock(pinSet) {
+    lockMode = pinSet ? "unlock" : "setup";
+    if (state.stream) {
+      state.stream.close();
+      state.stream = null;
+    }
+    // 잠글 때 화면에 남은 입력(토큰 등)을 지운다.
+    $("#tg-token").value = "";
+    $("#tg-error").textContent = "";
+    $("#lock-title").textContent = pinSet ? "허브 잠금 해제" : "PIN 만들기";
+    $("#lock-hint").textContent = pinSet
+      ? "PIN을 입력하세요."
+      : "처음 실행입니다. 허브를 잠글 숫자 PIN(4~12자리)을 정하세요.";
+    $("#lock-pin2").classList.toggle("hidden", pinSet);
+    $("#lock-submit").textContent = pinSet ? "열기" : "PIN 저장";
+    $("#lock-error").textContent = "";
+    $("#lock-overlay").classList.remove("hidden");
+    $("#lock-pin").value = "";
+    $("#lock-pin2").value = "";
+    $("#lock-pin").focus();
+  }
+
+  async function submitLock(ev) {
+    ev.preventDefault();
+    const pin = $("#lock-pin").value;
+    if (lockMode === "setup" && pin !== $("#lock-pin2").value) {
+      $("#lock-error").textContent = "두 PIN이 다릅니다.";
+      return;
+    }
+    const path = lockMode === "setup" ? "/api/auth/setup" : "/api/auth/unlock";
+    try {
+      await api(path, { method: "POST", json: { pin }, auth: true });
+    } catch (err) {
+      let text = LOCK_ERRORS[err.message] || `실패했습니다 (${err.message})`;
+      if (err.data && err.data.retry_after) text += ` ${err.data.retry_after}초 뒤에 다시 시도하세요.`;
+      $("#lock-error").textContent = text;
+      $("#lock-pin").value = "";
+      return;
+    }
+    $("#lock-overlay").classList.add("hidden");
+    $("#lock-pin").value = "";
+    $("#lock-pin2").value = "";
+    await startApp();
+  }
+
+  async function lockNow() {
+    await api("/api/auth/lock", { method: "POST", json: {}, auth: true }).catch(() => {});
+    showLock(true);
   }
 
   async function loadPackets() {
@@ -466,7 +596,9 @@
   function connectStream(lastEventId) {
     const live = $("#live-state");
     // 첫 연결만 ?last=로 시작점을 알려 주고, 재연결은 브라우저가 Last-Event-ID를 보낸다.
+    if (state.stream) state.stream.close();
     const es = new EventSource(`/api/chat/stream?last=${lastEventId}`);
+    state.stream = es;
     es.addEventListener("open", () => {
       live.textContent = "실시간";
     });
@@ -495,6 +627,14 @@
         if (r.unread_count) markRead(r);
       }
       renderRooms();
+    });
+    es.addEventListener("connector", (ev) => {
+      const c = JSON.parse(ev.data);
+      const found = state.connectors.find((x) => x.platform === c.platform);
+      if (found) Object.assign(found, c);
+      else state.connectors.push(c);
+      renderStatus();
+      if (state.tab === "settings") loadSettings();
     });
     es.addEventListener("reset", () => {
       bootstrap().catch(() => {});
@@ -527,9 +667,25 @@
       await api(roomUrl(room, "note"), { method: "POST", json: { note: $("#memo-text").value } });
     });
     $("#packets-refresh").addEventListener("click", () => loadPackets());
+    $("#lock-form").addEventListener("submit", submitLock);
+    $("#lock-btn").addEventListener("click", lockNow);
+    $("#tg-form").addEventListener("submit", saveTelegram);
+    $("#tg-clear").addEventListener("click", clearTelegram);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) for (const p of state.panes) if (p.key) markRead(state.rooms.get(p.key));
     });
+  }
+
+  async function startApp() {
+    const lastId = await bootstrap();
+    connectStream(lastId);
+    if (!state.started) {
+      state.started = true;
+      const first = sortedRooms()[0];
+      if (first) loadPane(state.panes[0], key(first.platform, first.room_id));
+      refreshHealth();
+      setInterval(refreshHealth, 30_000);
+    }
   }
 
   async function main() {
@@ -537,12 +693,13 @@
     const pane = createPane(0);
     state.panes.push(pane);
     $("#chats").append(pane.el);
-    const lastId = await bootstrap();
-    connectStream(lastId);
-    const first = sortedRooms()[0];
-    if (first) loadPane(pane, key(first.platform, first.room_id));
-    refreshHealth();
-    setInterval(refreshHealth, 30_000);
+    const auth = await api("/api/auth/state", { auth: true });
+    state.csrf = auth.csrf;
+    if (!auth.authed) {
+      showLock(auth.pin_set);
+      return;
+    }
+    await startApp();
   }
 
   main().catch((err) => {

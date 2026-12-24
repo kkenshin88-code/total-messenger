@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 HOST = "127.0.0.1"  # 0.0.0.0에 바인딩하지 않는다.
 DEFAULT_PORT = 8787
@@ -16,8 +16,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 class Settings:
     data_dir: Path = PROJECT_ROOT / "data"
     port: int = DEFAULT_PORT
-    # Iris 웹훅 HMAC 시크릿. 2단계에서 KMS 금고로 옮긴다. 없으면 실행마다 임의 값(웹훅 사실상 차단).
-    iris_secret: bytes = field(default_factory=lambda: secrets.token_bytes(32), repr=False)
+    # Iris 웹훅 HMAC 시크릿. None이면 토큰 금고에서 꺼내고, 없으면 새로 만들어 금고에 둔다.
+    iris_secret: bytes | None = field(default=None, repr=False)
+    # None이면 Windows DPAPI. 테스트에서만 다른 보호기를 넣는다.
+    key_protector: Any = field(default=None, repr=False)
+    # 테스트에서 텔레그램 API를 흉내 낼 httpx 전송 계층
+    telegram_transport: Any = field(default=None, repr=False)
     session_ttl_s: int = 12 * 3600
     mock_reply_delay: float = 1.5
     mock_echo_delay: float = 0.3
@@ -26,6 +30,10 @@ class Settings:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "messenger_hub.db"
+
+    @property
+    def vault_path(self) -> Path:
+        return self.data_dir / "kms_vault.db"
 
     @property
     def media_dir(self) -> Path:

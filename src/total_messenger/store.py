@@ -100,6 +100,11 @@ MIGRATIONS: list[str] = [
       PRIMARY KEY (message_id, idx)
     );
     """,
+    # v2: 커넥터별 상태(JSON). 예: 텔레그램 business_connection.
+    """
+    ALTER TABLE connectors ADD COLUMN state TEXT NOT NULL DEFAULT '{}'
+      CHECK (json_valid(state));
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -195,6 +200,11 @@ class Store:
             lambda c: c.execute(
                 "INSERT INTO connectors (platform, mode, updated_ms) VALUES (?, ?, ?)"
                 " ON CONFLICT (platform) DO UPDATE SET mode = excluded.mode,"
+                # 모드가 바뀌면 이전 모드의 cursor·state를 이어 쓰지 않는다.
+                " cursor = CASE WHEN connectors.mode = excluded.mode"
+                " THEN connectors.cursor ELSE '' END,"
+                " state = CASE WHEN connectors.mode = excluded.mode"
+                " THEN connectors.state ELSE '{}' END,"
                 " updated_ms = excluded.updated_ms",
                 (platform, mode, now_ms()),
             )
@@ -205,6 +215,48 @@ class Store:
             lambda c: c.execute(
                 "UPDATE connectors SET last_status = ?, updated_ms = ? WHERE platform = ?",
                 (status, now_ms(), platform),
+            )
+        )
+
+    def get_cursor(self, platform: str) -> str:
+        row = (
+            self._reader()
+            .execute("SELECT cursor FROM connectors WHERE platform = ?", (platform,))
+            .fetchone()
+        )
+        return row[0] if row else ""
+
+    def set_cursor(self, platform: str, cursor: str) -> None:
+        self.write(
+            lambda c: c.execute(
+                "UPDATE connectors SET cursor = ?, updated_ms = ? WHERE platform = ?",
+                (cursor, now_ms(), platform),
+            )
+        )
+
+    def get_connector_state(self, platform: str) -> dict[str, Any]:
+        row = (
+            self._reader()
+            .execute("SELECT state FROM connectors WHERE platform = ?", (platform,))
+            .fetchone()
+        )
+        return json.loads(row[0]) if row else {}
+
+    def set_connector_state(self, platform: str, state: dict[str, Any]) -> None:
+        self.write(
+            lambda c: c.execute(
+                "UPDATE connectors SET state = ?, updated_ms = ? WHERE platform = ?",
+                (json.dumps(state, ensure_ascii=False), now_ms(), platform),
+            )
+        )
+
+    def reset_connector(self, platform: str, mode: str) -> None:
+        """모드 전환 시 cursor·state를 비운다(다른 봇의 offset을 이어 쓰지 않도록)."""
+        self.write(
+            lambda c: c.execute(
+                "UPDATE connectors SET mode = ?, cursor = '', state = '{}', last_status = '',"
+                " updated_ms = ? WHERE platform = ?",
+                (mode, now_ms(), platform),
             )
         )
 
@@ -489,6 +541,21 @@ class Store:
                 (external_id, platform, room_id),
             )
             return row[0]
+
+        return self.write(fn)
+
+    def update_message_body(
+        self, platform: str, room_id: str, external_id: str, body: str
+    ) -> int | None:
+        """수정된 메시지 본문 반영. 대상 행 id, 없으면 None."""
+
+        def fn(c: sqlite3.Connection) -> int | None:
+            row = c.execute(
+                "UPDATE messages SET body = ? WHERE platform = ? AND room_id = ?"
+                " AND external_id = ? RETURNING id",
+                (body, platform, room_id, external_id),
+            ).fetchone()
+            return row[0] if row else None
 
         return self.write(fn)
 

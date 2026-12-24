@@ -1,0 +1,5 @@
+# 저장소 안에서는 LF로 통일, Windows 스크립트만 CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
